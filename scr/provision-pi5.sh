@@ -458,6 +458,16 @@ s = re.sub(r'<setting id="m3uPath"[^>]*(/>|>[^<]*</setting>)',
 open(p, "w").write(s)
 PY
 
+# Projector helper (HY300 Pro / Android TV over ADB): when the projector is turned on
+# (boxy's HDMI link comes back), switch it to its HDMI input once. Its CEC ignores
+# "active source". One-time manual step: enable Developer options -> USB/network
+# debugging on the projector, run `adb connect <projector-ip>:5555` as barbara and
+# accept "Always allow" on the projector. Set the IP with BOXY_PROJECTOR if it differs.
+apt-get -y install adb
+install -m 755 "$PATCHES/projector/boxy-projector.py" /usr/local/bin/boxy-projector.py
+install -m 644 "$PATCHES/projector/boxy-projector.service" /etc/systemd/system/
+systemctl daemon-reload; systemctl enable boxy-projector.service
+
 # Boot splash: paint the boxy image on the framebuffer before systemd starts
 # anything, hide the text console (no kernel log, no cursor).
 if [ -f "$PATCHES/../../assets/boxy-splash.jpg" ]; then

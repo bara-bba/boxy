@@ -1,0 +1,13 @@
+[Unit]
+Description=boxy projector helper (switch the projector to boxy's HDMI input when it wakes)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=barbara
+ExecStart=/usr/bin/python3 /usr/local/bin/boxy-projector.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
