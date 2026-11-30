@@ -1,4 +1,4 @@
-# Open Media Box — Project Plan
+# boxy — Project Plan
 
 > **Historical.** This was the original plan, written for the Pi 3. The
 > project has since migrated to a Pi 5 ("boxy") with a different software

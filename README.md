@@ -1,25 +1,32 @@
-# Open Media Box — Setup & Operation
+# boxy
 
-**boxy** — a Raspberry Pi 5 (2 GB) running Kodi as an open-source media box:
-1080p HDMI, streams Jellyfin / YouTube / Spotify (in-Kodi) / AirPlay audio,
-controlled by an Apple Siri Remote, the TV remote (HDMI-CEC), or a phone.
-Migrated off the original Pi 3 ("open-media") in August 2026 — that box is
-retired; see the bottom of this doc for what changed.
+![boxy](assets/boxy-splash.jpg)
 
-This documents what was actually built. Design rationale + task list: [`plan.md`](plan.md).
-Rebuild-on-a-new-Pi script: [`provision-pi5.sh`](scr/provision-pi5.sh) (+ [`kodi_siri_bridge.py`](scr/kodi_siri_bridge.py)).
+**boxy** is an open-source media box: a Raspberry Pi 5 (2 GB) running Kodi.
+1080p over HDMI, with Jellyfin, YouTube, Spotify (inside Kodi), live Italian TV
+(IPTV) and AirPlay audio. It's controlled with an Apple Siri Remote, the
+projector/TV remote (HDMI-CEC), a phone, or a browser.
+
+This repo documents what was actually built and holds everything needed to
+rebuild it:
+
+| | |
+|---|---|
+| [`scr/provision-pi5.sh`](scr/provision-pi5.sh) | rebuild the whole stack on a stock Pi OS Lite |
+| [`scr/kodi-patches/`](scr/kodi-patches) | the boxy overlay: skin, add-on patches, helper services |
+| [`scr/kodi_siri_bridge.py`](scr/kodi_siri_bridge.py) | Siri Remote → Kodi bridge, battery alerts, AirPlay/Kodi audio arbitration |
+| [`stp/`](stp) | STEP files of the 3D-printed case |
+| [`plan.md`](plan.md) | original design notes (historical, written for the Pi 3) |
 
 > **Config:** values shown as `<PLACEHOLDER>` (IPs, Wi-Fi SSID, Kodi password,
-> remote MAC) are your own — copy [`.env.example`](.env.example) to `.env`
-> (gitignored) and fill them in. The scripts read them from there.
+> remote MAC) are your own. Copy [`.env.example`](.env.example) to `.env`
+> (gitignored) and fill them in; the scripts read them from there.
 
-> **⚠️ Provisioning gap:** several things below were set up *live on boxy*,
-> not yet folded back into `provision-pi5.sh` — a from-scratch rebuild would
-> currently need these done by hand again:
-> - `bt-fix.service` (RTL8761BU dongle boot-race fix, see [Siri Remote](#siri-remote-a2854--working))
-> - `plugin.audio.spotify` install + its personal API/OAuth-free zeroconf pairing
-> - `plugin.video.youtube` personal API keys + OAuth sign-in
-> - The Arctic Fuse header edits (CPU temp, battery, clock) and the Spotify/YouTube custom home tabs
+> **Provisioning gaps.** Most of the setup is in `provision-pi5.sh`. Still done
+> by hand on a rebuild:
+> - `bt-fix.service` (RTL8761BU dongle boot-race fix, see [Siri Remote](#siri-remote-a2854))
+> - installing `plugin.audio.spotify` and pairing it once
+> - YouTube API keys + OAuth sign-in, Jellyfin login, Jellyseerr API key (interactive by design)
 > - `systemd-logind` power-key config (see [Power button](#power-button))
 
 ---
@@ -28,18 +35,25 @@ Rebuild-on-a-new-Pi script: [`provision-pi5.sh`](scr/provision-pi5.sh) (+ [`kodi
 
 | Part | Detail |
 |---|---|
-| Board | Raspberry Pi 5 (2 GB) |
-| Wi-Fi | Onboard (Wi-Fi is fine on the 5; a wired connection is available too) |
-| Bluetooth | ASUS USB-BT500 (Realtek **RTL8761BU**) — **onboard Pi 5 BT cannot bond with the Siri Remote at all** (see below), so onboard BT is disabled and the dongle is the only adapter |
+| Board | Raspberry Pi 5 (2 GB), active cooling (Noctua 5 V fan) |
+| Network | Onboard Wi-Fi, or wired |
+| Bluetooth | ASUS USB-BT500 (Realtek **RTL8761BU**). The onboard Pi 5 Bluetooth **cannot bond with the Siri Remote at all** (see below), so it is disabled and the dongle is the only adapter |
 | Storage / PSU | microSD, official 27 W USB-C PSU |
-| Output | HDMI 1080p60 to TV |
-| Power button | Arcade (momentary) switch wired to the **Pi 5's dedicated 2-pin power header** (not GPIO — the 5 has a real onboard power connector near the PCIe FPC slot) |
+| Output | HDMI 1080p60 to a projector (HY300 Pro, Android TV) with Bluetooth audio out to an amplifier |
+| Power button | Arcade (momentary) switch on the Pi 5's dedicated 2-pin power header |
+
+### Case
+
+A 3D-printed enclosure that holds the board, the fan, the arcade power button
+and the Siri Remote (parked on top of the board). STEP files are in
+[`stp/`](stp).
+
+![boxy case](docs/screenshots/case.png)
 
 ### Power button
-Unlike the Pi 3/4, the Pi 5 has a **dedicated power-button header**, wired
-into the board's PMIC directly — no GPIO overlay needed. It shows up to
-Linux as a normal input device (`pwr_button`, `gpio-keys`) and is handled by
-`systemd-logind`:
+The Pi 5 has a **dedicated power-button header** wired into the board's PMIC, so
+no GPIO overlay is needed. It shows up to Linux as a normal input device and is
+handled by `systemd-logind`:
 
 ```bash
 # /etc/systemd/logind.conf
@@ -49,239 +63,263 @@ HandlePowerKeyLongPress=reboot   # long press (~4s+): force reboot if Kodi/UI is
 ```bash
 sudo systemctl restart systemd-logind   # apply without a reboot
 ```
-- **Press while off** → powers the board on (handled by the PMIC itself, no OS involvement).
+- **Press while off** → powers the board on (handled by the PMIC, no OS involvement).
 - **Short press while running** → clean shutdown.
-- **Long press while running** → force reboot via systemd (works if the OS is alive but Kodi is hung).
-- **Hold ~10s+** → hardware-level forced power-off, independent of the OS —
-  the PMIC's own failsafe, works even if the kernel itself is wedged. Press
-  again afterward to power back on.
+- **Long press while running** → reboot via systemd (works if the OS is alive but Kodi is hung).
+- **Hold ~10 s+** → hardware-level forced power-off, independent of the OS.
 
 ## Access
 
-- **SSH:** `ssh -i ~/.ssh/ombx_pi barbara@<PI_IP>` (key auth only, plain `ssh` fails — non-default key). Passwordless sudo.
-- **Kodi web/phone remote:** `http://<PI_IP>:8080` — user/pass `kodi`.
+- **SSH:** `ssh -i ~/.ssh/ombx_pi barbara@<PI_IP>` (key auth only, non-default key). Passwordless sudo.
+- **Kodi web interface:** `http://<PI_IP>:8080`
+- **Browser screen + remote:** `http://<PI_IP>:8090`, see [Browser screen](#browser-screen--remote).
+- **Login:** both pages and the Siri bridge use one Kodi web login, kept in
+  `/etc/boxy/kodi-web.conf`. Change it with
+  `ssh -t … sudo boxy-set-kodi-login` (restarts Kodi: it stops it, edits the
+  settings file, starts it; see the note under [Known limitations](#known-limitations)).
 
 ---
 
-## Software stack
+## Software
 
-### Base / network
-- Raspberry Pi OS Lite / **Debian 13 (trixie)**, aarch64, kernel 6.18.
-- **zram** compressed swap is active out of the box on this image (2 GB, `/dev/zram0`) — no manual setup needed, unlike the Pi 3 which needed it added.
+### Base
+- Raspberry Pi OS Lite / **Debian 13 (trixie)**, aarch64, kernel 6.18. zram swap is active out of the box.
+- **Kodi 21.3 "Omega"**, headless on **GBM/DRM** (no X11/Wayland), 1080p60, started by `kodi.service`. HDMI-CEC works.
+- Boot splash: `boxy-splash.service` paints the boxy image on the framebuffer before systemd starts; kernel log, cursor and the skin's startup overlay are removed.
 
-### Kodi (frontend)
-- **Kodi 21.3 "Omega"**, headless on **GBM/DRM** (no X11/Wayland), 1080p60. Autostarts via `kodi.service`. HDMI-CEC works.
-- **Skin: Arctic Fuse 3** (`skin.arctic.fuse.3`, jurialmunkey repo), comfortable on the 5 (was too heavy for the Pi 3).
-  - Custom header (`1080i/Includes_Furniture.xml`): remote battery icon+%, CPU-temp icon+reading, clock, weather — all **live-edited into the skin's own files**, wiped by a skin update (`.bak*` copies kept, not yet ported into provisioning).
-  - Boot splash replaced with plain black (`/usr/share/kodi/media/splash.jpg`, original backed up as `.orig`) — no logo at all during boot.
-  - **Two custom Home-menu tabs** built via the skin's own shortcuts editor (long-press/context-menu on a Home tile → configure), each a full hub page with its own icon and content rows — see Spotify/YouTube sections below.
+### Skin: Arctic Fuse 3
+`skin.arctic.fuse.3` (jurialmunkey repo), patched with full-file overlays from
+[`scr/kodi-patches/skin/`](scr/kodi-patches/skin). The patches are
+version-specific: keep add-on auto-update **off** for Arctic Fuse 3, YouTube,
+Spotify and TMDb Helper.
 
-### Jellyfin — `plugin.video.jellyfin`
-- Server login via Add-on mode, libraries added via *Add libraries*.
-- **`syncDuringPlay = false`** is essential — library sync during playback crashes the video pipeline. (`~/.kodi/userdata/addon_data/plugin.video.jellyfin/settings.xml`)
-- The Pi 5 has enough headroom that the Pi-3-era bitrate cap and direct-server workaround are **not needed** — full bitrate works fine.
+**Header** (right side, left to right): Siri Remote battery, CPU temperature,
+clock, network status.
+- **Battery:** Apple-style outline with a level fill: green, yellow at ≤20 %,
+  red at ≤10 %; green with a charging bolt while charging.
+- **Network:** one exclusive icon, Wi-Fi, Ethernet or offline, kept current by the
+  [network watchdog](#network-watchdog).
 
-### YouTube — `plugin.video.youtube` 7.4.4
-Google deprecated the shared/default API keys this addon used to ship with —
-**every install now needs its own Google Cloud credentials**, all three of:
-- an **API key** (Credentials → Create Credentials → API key)
-- an **OAuth Client ID + Secret** (type: *TVs and Limited Input devices*)
+**Notifications** are a white pill, right-aligned over the header status bar. Battery
+toasts use the same battery icon as the header.
+
+**Home tabs:** three custom hubs built from the skin's own shortcut editor,
+IPTV, YouTube and Spotify, described below. The Home row **Movies of the
+month** is TMDb's weekly trending list (50 items); see [Requesting movies](#requesting-movies-jellyseerr).
+
+### Jellyfin: `plugin.video.jellyfin`
+- Add-on mode login; libraries added with *Add libraries*.
+- **`syncDuringPlay = false`** is essential: a library sync during playback crashes the video pipeline.
+- Full bitrate works fine on the Pi 5, no transcoding cap needed.
+- **External subtitles:** Jellyfin names the stream `Stream.subrip`; Kodi picks its parser from the extension and
+  fails with "Unable to create subtitle parser", so no subtitles show. `jellyfin/playutils.py` maps
+  `subrip`/`webvtt`/`ssa` to `srt`/`vtt`/`ass`.
+- **Next episode:** the **Up Next** add-on (`service.upnext`) shows a countdown near the end of an episode and plays
+  the next one by itself (the Jellyfin add-on feeds it); no "Still there?" prompt (`playedInARow=0`).
+- **Skip intro / credits** needs *media segments* from the Jellyfin server (Jellyfin 10.10+). The add-on shows a Skip
+  button when the server has them; boxy's server has none yet (no segment provider such as Intro Skipper installed,
+  and the files have no "Intro"/"Credits" chapters), so there is nothing to skip to.
+- If playback fails with 401s, the add-on's token was revoked: restart its service, clear the stale token and log in again.
+
+### Requesting movies (Jellyseerr)
+Home → *Movies of the month* lists TMDb's trending movies. Movies you already
+own play from Kodi; for the rest, a TMDb Helper player, **Request on
+Jellyseerr** ([`seerr/`](scr/kodi-patches/seerr)), sends the request to
+Jellyseerr (the API key lives in `/etc/boxy/jellyseerr.conf`, not in the repo).
+No dialog, no other player offered.
+
+### IPTV (live TV)
+Channels come from [Dispatcharr](scr/setup-dispatcharr.sh) on the home server
+into Kodi's PVR (`pvr.iptvsimple`), shown as a 7-per-row gallery of square tiles
+with the channel name and the programme on now.
+
+![IPTV tab](docs/screenshots/iptv.png)
+
+- boxy builds its **own playlist** (`boxy-iptv-m3u.timer`, hourly) from Dispatcharr,
+  with per-channel **direct-source overrides** ([`iptv-overrides.conf`](scr/kodi-patches/iptv/iptv-overrides.conf)).
+  La7 plays straight from its stream through `inputstream.adaptive`, because
+  Dispatcharr's ffmpeg loses audio sync after the ad breaks.
+- During live TV the Siri Remote's **left/right** zap channels.
+
+### YouTube: `plugin.video.youtube` 7.4.4
+The tab is **Recommendations only**: a wall of 31 videos plus a white "Next page"
+tile, 16:9 thumbnails. Clicking the tab itself opens YouTube search. Recommendations
+are re-fetched when the hour changes.
+
+![YouTube tab](docs/screenshots/youtube.png)
+
+Google deprecated the add-on's shared API keys, so **every install needs its own
+Google Cloud credentials**, all three of:
+- an **API key**
+- an **OAuth Client ID + Secret** (type *TVs and Limited Input devices*)
 - **YouTube Data API v3 enabled** for the project
 
-Entered in the addon's own settings (`youtube.api.key` / `youtube.api.id` /
-`youtube.api.secret` — all three or none; a partial set is silently ignored
-and the addon falls back to a broken default). The three values also live in
-`~/.kodi/userdata/addon_data/plugin.video.youtube/api_keys.json`.
+Enter them in the add-on's settings (`youtube.api.key` / `.id` / `.secret`; all
+three or none, a partial set is silently ignored).
 
-**Critical, easy-to-miss step:** the OAuth consent screen for that Google
-Cloud project must have your Google account added under **Test users** (if
-the app is in "Testing" publish status — which it will be) and have a
-YouTube scope actually added under Scopes. Skipping this produces `Error
-403: access_denied` on sign-in, or "Invalid or disabled client" on every API
-call even with a technically-valid access token — this bit us for a while.
+**Easy-to-miss step:** the OAuth consent screen must have your Google account under
+**Test users** and a YouTube scope added, otherwise sign-in fails with `403:
+access_denied` or "Invalid or disabled client". After changing credentials you
+must Sign Out and Sign In again; old tokens are not invalidated automatically.
 
-Sign-in itself is the standard device-code flow (addon shows a code + a
-`google.com/device`-style URL — approve on your phone). Changing the
-API/OAuth credentials does **not** auto-invalidate old sign-in tokens; you
-must explicitly Sign Out then Sign In again after any credential change, or
-you'll keep hitting "invalid client" against stale tokens.
+Sign-in is the standard device-code flow (approve at `google.com/device`, from a
+phone or a PC).
 
-**Home tab** (`1102`, icon `youtube.png`): rows for *Recommendations* and
-*Subscribed Channels* (needs the OAuth half above — an API key alone only
-grants access to public data like Trending/Search, never anything tied to
-your account).
+boxy-specific behaviour ([`youtube/`](scr/kodi-patches/youtube)):
+- **The login is never erased.** A failed token refresh (network outage) raises a
+  normal error instead of wiping the refresh token.
+- **Original soundtrack:** the add-on's `prefer_dub` / `prefer_auto_dub` features are off.
+- **IPv6 is disabled on boxy** (`/etc/sysctl.d/99-boxy-noipv6.conf`): over IPv6 streams stalled every
+  ~20 s; over IPv4 the same video plays for minutes with a full cache.
+- The watchdog clears the add-on's caches after boot and after a network outage;
+  otherwise it comes back with a stale "not logged in" page.
 
-### Spotify — `plugin.audio.spotify` 1.3.14 (glk1001 fork)
-**Not raspotify anymore.** The original design (raspotify + a Web API bridge
-pausing/resuming it to arbitrate HDMI audio with Kodi) was fragile — rate
-limiting, race conditions on device handover, boxy randomly vanishing from
-the phone's Spotify device list — and was fully removed in favor of this
-native Kodi addon.
+### Spotify: `plugin.audio.spotify` 1.3.14 (glk1001 fork)
+An **in-Kodi Spotify browser and player**: you browse playlists in Kodi and it
+plays through Kodi's own player (spotty as the audio backend). It is **not a
+persistent Spotify Connect receiver**: "boxy" shows up as a device only during the
+initial pairing.
 
-- The upstream `marcelveldt/repository.marcelveldt` addon (what most
-  tutorials point to) is dead on Kodi 21 — its `addon.xml` still targets
-  Python 2 (Kodi ≤18). **Use the `glk1001` fork instead**
-  (`https://glk1001.github.io`), actively maintained for Kodi 19–21.
-- Ships no native aarch64-Linux `spotty` binary (only x86_64 and 32-bit
-  armhf) — falls back to the armhf-musl static binary, which runs fine under
-  the Pi 5 kernel's 32-bit compat mode. Confirmed working, not a blocker.
-- **Architecture shift, worth understanding:** this addon is an **in-Kodi
-  Spotify browser/player**, not a persistent Spotify Connect receiver.
-  Zeroconf/Connect discoverability ("boxy" showing up in your phone's
-  Spotify app) only happens *once*, during the initial pairing handshake —
-  after that there's no persistent Connect listener running, so it will
-  **not** show up as a castable device in normal use. You browse
-  playlists/tracks directly in Kodi and it plays through Kodi's own player
-  (spotty as the audio backend) — decided deliberately to keep this
-  (see the doc's history) rather than reinstating a Connect receiver
-  alongside it, which would bring back the HDMI-audio-arbitration
-  complexity described under [AirPlay](#airplay-audio--shairport-sync).
-- Cover art gotcha: the skin's default **Landscape** row style prioritizes
-  `Art(fanart)` over `Art(thumb)`, and this addon sets the same static
-  branding fanart on every item — so every row item showed the identical
-  placeholder image regardless of real per-item art. Fixed by setting
-  **`"widget_style": "Square"`** on each row (uses `Art(poster)`→`Icon`
-  instead, and `Icon` correctly falls back to the real thumb).
-- Addon's own stock branding fanart (an old-looking stock photo) replaced
-  with a generated modern placeholder matching the current Spotify logo
-  (`resources/fanart.jpg`, original backed up as `.orig-old-photo`) — also
-  required manually purging the stale cached copy from Kodi's
-  `Textures13.db`/`Thumbnails/` after replacing the file, since Kodi caches
-  local-path textures indefinitely otherwise.
+![Spotify tab](docs/screenshots/spotify.png)
 
-**Home tab** (`1101`, icon `spotify.png`): rows for *Made For You*
-("Realizzata per te"), *New Releases*, *Playlists*, *Followed Artists* — all
-`widget_style: Square`, `widget_limit: 20`. Row config lives in
-`~/.kodi/userdata/addon_data/script.skinvariables/nodes/skin.arctic.fuse.3/skinvariables-shortcut-1101widgets.json`.
+- The original `marcelveldt` add-on is dead on Kodi 21 (Python 2); use the
+  **glk1001** fork (`https://glk1001.github.io`).
+- No native aarch64 `spotty` binary ships; the armhf-musl static one runs fine under the Pi 5's 32-bit compat mode.
+- Tab rows: *Made For You*, *New Releases*, *Playlists*, *Followed Artists*, all
+  `widget_style: Square` (the default Landscape style shows the same placeholder
+  fanart on every item).
+- Boxy patches ([`spotify/`](scr/kodi-patches/spotify)): the pairing is kept (backup restore on a
+  failed re-pair), 5-minute back-off on token errors, no modal pairing popup over other
+  pages, and every row is cached and refreshed in the background (`boxy_snapshot.py`).
 
-> **⚠️ 2 GB RAM is tight.** Adding too many simultaneous plugin-backed rows
-> (tried 9 at once, each fetching metadata + cover art) reliably crashed the
-> whole box — not just Kodi, SSH itself became unresponsive, consistent
-> with heavy swap thrashing. Keep row counts modest (we settled on 4) and
-> add new ones one at a time, watching `free -h`, rather than bulk-editing.
-> zram is already active and doesn't fully save you from this.
+> **2 GB RAM is tight.** Nine plugin-backed rows at once reliably crashed the whole
+> box. Keep row counts modest and add them one at a time, watching `free -h`.
 
-> **Editor quirk:** hand-editing the `skinvariables-shortcut-*.json` files
-> directly doesn't reliably take effect — the skin's widget-editor GUI seems
-> to hold its own in-memory state that overwrites file changes on save if
-> the editor was already open. Safest path: edit the file, then do a
-> **fresh** open of the in-Kodi widget editor (not a resumed session) and
-> save once to force the regenerate.
+> **Editor quirk:** hand-editing `skinvariables-shortcut-*.json` doesn't reliably
+> take effect if the skin's widget editor was open. Edit the file, then open the
+> in-Kodi editor fresh and save once to regenerate.
 
-### AirPlay audio — shairport-sync
-Always-on AirPlay audio as "boxy" (`_raop` :5000). The Pi 5's `vc4-hdmi`
-output only supports `IEC958_SUBFRAME_LE`, so ALSA dmix can't mix — one
-process owns the device at a time. `kodi_siri_bridge.py`'s
-`enforce_kodi_priority()` stops `shairport-sync` while Kodi is **actively
-playing** (`Player.GetProperties.speed != 0`) and restarts it once Kodi goes
-idle, so AirPlay is available whenever you're just browsing menus. Since
-Spotify moved in-Kodi (see above), this is now **AirPlay-only** arbitration
-— no more three-way Kodi/Spotify/AirPlay juggling.
+### AirPlay audio: shairport-sync
+Always-on AirPlay audio as "boxy". The Pi 5's `vc4-hdmi` output only supports
+`IEC958_SUBFRAME_LE`, so ALSA dmix can't mix: one process owns the device at a time.
+`kodi_siri_bridge.py` stops `shairport-sync` while Kodi is actively playing and restarts
+it once Kodi goes idle.
 
-- Correct Kodi audio device: **`ALSA:sysdefault:CARD=vc4hdmi0`** (the
-  `hdmi:CARD=...` variant adds AES params vc4-hdmi rejects and silently
-  falls back to a nonexistent headphone jack). Pi 5 has *two* HDMI cards
-  (`vc4hdmi0`/`vc4hdmi1`) — never hardcode; auto-detect via ELD
-  `monitor_name` in `/proc/asound/card*/eld*`.
-- `audiooutput.streamsilence` was set to `0` ("never keep alive") so Kodi
-  fully released the HDMI device the instant it went idle — but this made
-  **every isolated UI navigation click silent** (single clicks arrived
-  before the freshly-reopened ALSA sink was ready; rapid clicks worked
-  because they reused the still-open device). Changed to a **1-minute
-  keep-alive** instead, trading a narrow AirPlay-blocked window
-  (≤60s after the last click) for reliable UI sound — acceptable since
-  `enforce_kodi_priority()` already handles the main case (active playback)
-  explicitly.
+- Kodi's audio device must be **`ALSA:sysdefault:CARD=vc4hdmi0`**. The `hdmi:CARD=…`
+  variant adds AES params vc4-hdmi rejects and silently falls back to a nonexistent
+  headphone jack. The Pi 5 has *two* HDMI cards; never hardcode, auto-detect via the ELD `monitor_name`.
+- `audiooutput.streamsilence` is a 1-minute keep-alive: `0` made every isolated UI click silent.
 
-### Siri Remote (A2854) — working
-- **The Pi 5's onboard Bluetooth cannot bond with this remote at all** —
-  confirmed via raw `btmon` HCI capture: it connects then drops the link
-  ~100 ms later with zero SMP frames exchanged. Not a config issue, a
-  hardware/driver limitation. Fixed by disabling onboard BT
-  (`dtoverlay=disable-bt` in `/boot/firmware/config.txt`) and using the
-  RTL8761BU USB dongle exclusively — bonds on the first try.
-- **RTL8761BU boot race:** the dongle loads its firmware but comes up
-  finding zero devices on a cold boot (same class of bug seen on the old
-  Pi 3). Fixed with `bt-fix.service` (`/usr/local/bin/bt-fix.sh`): reloads
-  `btusb`/`btrtl`, `rfkill unblock`, `btmgmt power on`. **Not yet ported
-  into `provision-pi5.sh`** — created live on boxy only.
-- **Bridge:** [`kodi_siri_bridge.py`](scr/kodi_siri_bridge.py) →
-  `~/a2854-siri-remote-linux/`, run by `kodi-siri-bridge.service` (root).
-  Reads `btmon`, drives Kodi via JSON-RPC, context-aware (menu nav vs.
-  video seek/OSD). Polls battery into
-  `Window(Home).Property(SiriRemoteBattery)`, shows connect/disconnect
-  toast notifications with skin icons.
-- **Never cycle a fresh BT bond.** The bridge's re-arm (disconnect/
-  reconnect) logic once destroyed a just-created bond — the remote kept its
-  keys, BlueZ lost its own, unrecoverable without resetting the remote.
-  Guarded with `BOND_SETTLE_SECS=300` now, but worth remembering if this
-  code is touched again.
+### Siri Remote (A2854)
+- **The Pi 5's onboard Bluetooth cannot bond with this remote.** A raw `btmon` capture
+  shows it connects, then drops ~100 ms later with zero SMP frames. Fixed by disabling
+  onboard BT (`dtoverlay=disable-bt`) and using the RTL8761BU dongle, which bonds first try.
+- **RTL8761BU boot race:** the dongle comes up with zero devices on a cold boot.
+  `bt-fix.service` reloads `btusb`/`btrtl`, unblocks rfkill and powers the adapter on
+  (live on boxy only, not yet in provisioning).
+- **Bridge:** [`kodi_siri_bridge.py`](scr/kodi_siri_bridge.py), run by
+  `kodi-siri-bridge.service`. Reads `btmon`, drives Kodi over JSON-RPC, context-aware
+  (menus, video, live TV).
+- **Never cycle a fresh BT bond.** The bridge's re-arm once destroyed a just-created
+  bond: the remote kept its keys, BlueZ lost its own, unrecoverable without resetting
+  the remote. Guarded now (`BOND_SETTLE_SECS=300`).
 
-**Button map** — menus: d-pad navigate · centre select · Back back · ⏯
-play/pause · vol ± · Menu→Home · Power→CEC TV on/off. During video: **d-pad
-seeks**, **centre opens OSD**, **Back stops**, **⏯ pauses**.
+**Button map**
+- Menus: d-pad navigate · centre select · Back back · ⏯ play/pause · vol ± · Menu → Home · Power → CEC TV on/off.
+- Video: d-pad **seeks** · centre opens the OSD · Back stops · ⏯ pauses.
+- Live TV: **left/right change channel**.
+
+**Battery:** polled into the header; toasts at **20 %** and **10 %**, suppressed while
+the remote is charging (rising level). The last known level stays in the header.
+
+*Simulated alerts (older toast design):*
+
+![Battery low](docs/screenshots/bat_low.png)
+![Battery critical](docs/screenshots/bat_crit.png)
+
+### Browser screen + remote
+`boxy-screen.service` serves `http://<PI_IP>:8090`: a **live view of Kodi's screen**
+(a KMS capture of the GUI plane, streamed as MJPEG at 4 fps, only while a browser is
+open) with remote buttons and keyboard control (arrows, Enter, Backspace/Esc, Space,
+`h` home, `c` menu, `i` info, `+`/`-` volume). Fullscreen video is on a separate
+hardware plane and is not captured; menus and the OSD are. It uses the Kodi web login.
+
+### Projector helper
+The projector (HY300 Pro, Android TV) is reached over **ADB on Wi-Fi**
+(`boxy-projector.service`, runs as the user whose ADB key the projector trusts). Its
+CEC ignores "active source", so ADB starts its HDMI viewer app instead:
+- When the projector turns on (back on the network and awake), it is switched to HDMI once.
+- Projectivy Launcher is the projector's home screen; its HDMI tile is redirected to the vendor HDMI viewer.
+- boxy boots with the HDMI port **forced on using the projector's own EDID**
+  ([`boxy-projector-edid.bin`](scr/kodi-patches/projector/boxy-projector-edid.bin)), so Kodi keeps
+  drawing (and the browser view keeps working) while the projector is off.
+
+CEC can put the projector in standby, but it cannot wake it; a future IR blaster would.
+
+**Launcher wallpapers:** `boxy-wallpapers.timer` (daily, plus on every projector power-on) syncs the
+images of a read-only NFS folder on the NAS to the projector's `Pictures/boxy-wallpapers` over ADB.
+Images are scaled/cropped to 1920×1080 first; images removed from the NAS folder are removed from the
+projector, and an empty or unreachable source never wipes it. Configure `WALLPAPER_NAS` in
+`/etc/boxy/wallpapers.conf` ([example](scr/kodi-patches/wallpapers/wallpapers.conf.example)), then once
+in Projectivy pick the folder: Settings → Background → user folder → *Pick folder*.
+
+### Network watchdog
+`boxy-netwatch.timer` (every 20 s) publishes the network type to the header and escalates
+when the gateway stops answering: toggle Wi-Fi → restart NetworkManager → reboot (at most
+once every 6 hours). The Wi-Fi SSID must be **WPA2-only**; the router's WPA2/WPA3
+transition mode broke association.
+
+### Backups
+`boxy-backup.timer` (Sundays 04:00) backs up logins and settings to a dedicated NFS share
+on the NAS (mounted only during the run, restricted to boxy's IP, keeps the last 6), with
+the SD card as fallback.
 
 ---
 
 ## Boxy customisations (`scr/kodi-patches/`)
 
-Applied by `provision-pi5.sh` as full-file overlays; they are version-specific, so
-keep add-on auto-update off for Arctic Fuse 3, YouTube, Spotify and TMDb Helper.
+Applied by `provision-pi5.sh` as full-file overlays.
 
-| Area | What changed |
+| Folder | What it does |
 |---|---|
-| Boot | `boxy-splash.service` paints the boxy image on the framebuffer before systemd starts; kernel log, cursor and the Arctic Fuse startup overlay are gone |
-| IPTV hub (slot 1101) | Live TV as a 7-per-row square-tile gallery (PVR channels), no sliding rows |
-| YouTube hub (slot 1102) | Recommendations only, as a wall of 31 videos + a white "Next page" tile (full last row); 16:9 thumbnails; clicking the tab opens YouTube search; the single-row title chip is hidden |
-| Spotify | Pairing is kept (backup restore on failed re-pair), 5-minute back-off on token errors, no modal pairing popup over other pages, and every `browse_*` row is cached and refreshed in the background (`boxy_snapshot.py`) |
-| TMDb Helper | Trakt stats failure at startup no longer raises |
-
-Screenshots: ![IPTV](docs/screenshots/iptv.png) ![YouTube](docs/screenshots/youtube.png)
-![Spotify](docs/screenshots/spotify.png)
-
-Remote battery alerts (simulated): ![low](docs/screenshots/bat_low.png) ![critical](docs/screenshots/bat_crit.png)
+| `skin/` | header, notification pill, battery/network icons, IPTV / YouTube / Spotify hubs |
+| `skinvariables/` | hub rows and the Home "Movies of the month" row |
+| `youtube/`, `spotify/`, `tmdbhelper/`, `jellyfin/` | add-on patches (YouTube login kept, Spotify caching, Jellyfin subtitles, no TMDb startup crash) |
+| `seerr/` | "Request on Jellyseerr" player |
+| `iptv/` | own playlist builder + direct-source overrides |
+| `network/`, `backup/`, `boot/` | watchdog, NAS backup, boot splash |
+| `projector/`, `wallpapers/`, `screen/` | projector helper, launcher wallpaper sync, browser screen page, login tool |
 
 ## Services
 ```bash
-systemctl status kodi kodi-siri-bridge shairport-sync bt-fix avahi-daemon
+systemctl status kodi kodi-siri-bridge shairport-sync bt-fix avahi-daemon \
+  boxy-screen boxy-projector boxy-netwatch.timer boxy-backup.timer boxy-iptv-m3u.timer
 ```
-- `kodi.service` — Kodi (GBM), autostart.
-- `kodi-siri-bridge.service` — the remote bridge + AirPlay/Kodi audio arbitration.
-- `bt-fix.service` — boot fix for the RTL8761BU dongle (see Siri Remote above). **Not yet in provisioning script.**
-- `avahi-daemon` — mDNS, needed for AirPlay discovery and Spotify's one-time zeroconf pairing.
-- `raspotify` — **removed**, disabled and stopped, no longer installed as part of this stack.
+- `kodi.service`: Kodi (GBM), autostart.
+- `kodi-siri-bridge.service`: the remote bridge + AirPlay/Kodi audio arbitration.
+- `bt-fix.service`: boot fix for the RTL8761BU dongle (**not in provisioning**).
+- `avahi-daemon`: mDNS, needed for AirPlay discovery and Spotify's one-time pairing.
 
 ## Handy commands
 ```bash
 tail -f ~/.kodi/temp/kodi.log                          # Kodi log
-sudo systemctl restart kodi                             # clean Kodi restart (settings only persist on clean exit)
-sudo modprobe -r btusb btrtl && sudo modprobe btusb     # revive the BT dongle manually if bt-fix.service didn't run
+sudo systemctl restart kodi                             # clean Kodi restart (settings only persist on a clean exit)
+sudo modprobe -r btusb btrtl && sudo modprobe btusb     # revive the BT dongle if bt-fix.service didn't run
 free -h                                                  # check memory before adding more widget rows
 ```
 
 ## Known limitations
-- **2 GB RAM is genuinely tight** with Kodi + Arctic Fuse + TMDbHelper +
-  Jellyfin + Spotify + YouTube all installed — see the Spotify section's
-  crash warning. Budget carefully before adding more addons/widgets.
-- **HDMI audio is still shared** between Kodi and AirPlay (Spotify moved
-  in-Kodi so it's out of this contention now) — one at a time, arbitrated
-  by the bridge.
-- Several live-on-boxy changes aren't yet folded into `provision-pi5.sh` —
-  see the gap list at the top of this doc.
+- **Projector audio dies after any HDMI re-init on boxy** (reboot, Kodi restart): boxy keeps
+  sending audio, and only a projector power-cycle brings it back. Avoid restarting Kodi casually.
+- **Never change Kodi's web login on a running Kodi.** It deadlocks Kodi's web server, so
+  `boxy-set-kodi-login` stops Kodi first.
+- **2 GB RAM is tight** with Kodi + Arctic Fuse + TMDb Helper + Jellyfin + Spotify + YouTube.
+- **HDMI audio is shared** between Kodi and AirPlay: one at a time.
+- **YouTube:** Google rejects the add-on's TV clients ("page needs to be reloaded") and falls back to a
+  throttled client; IPv6 made it far worse (see above). 7.4.4 is the latest upstream.
+- Kodi logs thousands of failed ALSA opens while the projector is off.
 
-## Remaining / optional
-- [ ] Port `bt-fix.service`, the Spotify/YouTube addon installs, and the
-      skin header/tab edits into `provision-pi5.sh` for a clean rebuild
-- [ ] Investigate "only a few clicks are audible" residue, if it recurs
-      after the `streamsilence` change
-- [ ] Push the local repo (currently unpushed, ahead of `origin/main`)
-
----
-
-## History: migration from the Pi 3
-The original "open-media" Pi 3 build (1 GB, Realtek Wi-Fi/BT USB dongles,
-zram + swappiness + reduced texture-cache tweaks to survive Arctic Fuse,
-Estuary as a fallback skin) is retired. Its README content has been
-superseded by this doc; the old constraints (bitrate caps, Pi-3 stability
-tweaks, GPIO3 power button) don't apply to the Pi 5 and have been removed
-above rather than kept as dead weight.
+## History
+boxy began as "open-media", a Raspberry Pi 3 build (1 GB, USB Wi-Fi/BT dongles, GPIO power
+button), and moved to the Pi 5 in August 2026. The Pi 3 is retired; its workarounds
+(bitrate caps, zram and swappiness tweaks, Estuary fallback skin) were dropped rather than kept as dead weight.

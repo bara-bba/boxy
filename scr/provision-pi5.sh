@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Open Media Box — provisioning script
+# boxy — provisioning script
 # Rebuilds the whole media-box stack on a FRESH Raspberry Pi OS Lite install.
 # Target: Raspberry Pi 5 (uses onboard WiFi/BT — no USB dongles / bt-fix needed).
 # Also works on Pi 3/4, but on those keep the USB dongles + see notes at the end.
 #
 # WHAT IT DOES (unattended):
-#   - system update, installs Kodi + add-on tooling, Raspotify, shairport-sync
+#   - system update, installs Kodi + add-on tooling, shairport-sync
 #   - Kodi runs headless on GBM/DRM, autostarts via systemd (kodi.service)
 #   - installs add-ons: Jellyfin, YouTube, Arctic Fuse 3 (+ all dependencies)
 #   - sets Arctic Fuse 3 as the skin, adds the top-bar remote-battery indicator
 #   - installs the Siri Remote -> Kodi bridge (+ systemd service)
-#   - configures Raspotify + shairport-sync as "open-media"
+#   - configures shairport-sync as "boxy"
 #   - applies the boxy overlay in scr/kodi-patches (hubs, YouTube/Spotify/TMDb, boot splash)
 #
 # STILL MANUAL AFTERWARDS (interactive, can't be scripted):
 #   - Jellyfin: launch add-on -> log in -> Add libraries
 #   - YouTube:  launch add-on -> sign in at google.com/device
 #   - Siri Remote: pair it (see PAIRING note at the bottom)
-#   - DNS for the internal Jellyfin name (see NETWORK note)
+#   - Check that DNS resolves the internal Jellyfin name (see NETWORK note)
 #
 # USAGE:  copy to the Pi, then:  sudo bash provision-pi5.sh
 # =============================================================================
@@ -36,7 +36,7 @@ KODI_ADDONS="$USER_HOME/.kodi/addons"
 KODI_USERDATA="$USER_HOME/.kodi/userdata"
 WEB_USER="${KODI_WEB_USER:-kodi}"; WEB_PASS="${KODI_WEB_PASS:-changeme}"
 JELLYFIN_SERVER="${JELLYFIN_URL:-https://jellyfin.example.com}"
-SPOTIFY_NAME="${DEVICE_NAME:-open-media}"; AIRPLAY_NAME="${DEVICE_NAME:-open-media}"
+AIRPLAY_NAME="${DEVICE_NAME:-boxy}"
 
 say(){ echo -e "\n\033[1;36m== $* ==\033[0m"; }
 krpc(){ curl -s --user "$WEB_USER:$WEB_PASS" -H 'Content-Type: application/json' \
@@ -53,10 +53,8 @@ apt-get -y install \
   shairport-sync avahi-utils rfkill evtest \
   bluez libopus0 ffmpeg python3-venv git curl nfs-common
 
-# NOTE: Spotify is NOT raspotify anymore — it's the in-Kodi
-# plugin.audio.spotify addon (glk1001 fork), installed manually. See the
-# README "Spotify" section. raspotify + the Web-API arbitration bridge it
-# needed were removed entirely; don't reinstall raspotify here.
+# NOTE: Spotify is the in-Kodi plugin.audio.spotify addon (glk1001 fork),
+# installed manually. See the README "Spotify" section.
 
 # -----------------------------------------------------------------------------
 say "2/9  Kodi autostart service (GBM/DRM, 1080p)"
@@ -118,6 +116,8 @@ for a in script.module.requests-2.31.0 script.module.urllib3-2.2.3 \
   id="${a%-*}"; get "$KODI_MIRROR/$id/$a.zip" "$a.zip"; done
 # YouTube
 get "$KODI_MIRROR/plugin.video.youtube/plugin.video.youtube-7.4.4.zip" yt.zip
+# Up Next: "next episode" popup + autoplay (the Jellyfin add-on feeds it)
+get "$KODI_MIRROR/service.upnext/service.upnext-1.3.0.zip" upnext.zip
 # Arctic Fuse 3 + JM deps
 get "$JM/skin.arctic.fuse.3/skin.arctic.fuse.3-3.2.14.zip" af.zip
 for a in script.module.infotagger-0.0.8 script.module.jurialmunkey-0.2.35 \
@@ -148,7 +148,7 @@ for a in script.module.requests script.module.urllib3 script.module.idna \
          script.module.infotagger script.module.jurialmunkey script.skinvariables \
          script.texturemaker resource.font.robotocjksc \
          resource.images.weathericons.white resource.images.studios.coloured \
-         plugin.video.themoviedb.helper plugin.video.jellyfin plugin.video.youtube \
+         plugin.video.themoviedb.helper plugin.video.jellyfin plugin.video.youtube service.upnext \
          skin.arctic.fuse.3; do
   krpc '{"jsonrpc":"2.0","id":1,"method":"Addons.SetAddonEnabled","params":{"addonid":"'"$a"'","enabled":true}}' >/dev/null
   echo "  enabled $a"
@@ -224,10 +224,20 @@ PY
 fi
 # Celsius
 sed -i 's#<setting id="locale.temperatureunit"[^>]*>[^<]*</setting>#<setting id="locale.temperatureunit" default="false">\xc2\xb0C</setting>#' "$GS"
+# Italian audio + Italian subtitles preferred: Kodi turns subtitles on by itself when the audio
+# isn't Italian (and leaves them off when it is)
+for kv in "locale.audiolanguage=Italian" "locale.subtitlelanguage=Italian"; do
+  k=${kv%%=*}; v=${kv#*=}
+  if grep -q "<setting id=\"$k\"" "$GS"; then
+    sed -i "s#<setting id=\"$k\"[^>]*>[^<]*</setting>#<setting id=\"$k\">$v</setting>#" "$GS"
+  else
+    sed -i "s#</settings>#    <setting id=\"$k\">$v</setting></settings>#" "$GS"
+  fi
+done
 chown "$USER_NAME:$USER_NAME" "$GS"
 
 # -----------------------------------------------------------------------------
-say "8/9  Raspotify + shairport-sync (both named '$SPOTIFY_NAME')"
+say "8/9  shairport-sync (AirPlay, named '$AIRPLAY_NAME')"
 # Detect the HDMI ALSA card. Pi 3/4 have one card named "vc4hdmi"; Pi 5 has
 # two ("vc4hdmi0"/"vc4hdmi1", one per micro-HDMI port) — prefer whichever one
 # actually has a display attached (non-empty ELD monitor_name), else just
@@ -245,20 +255,6 @@ done
 [ -z "$HDMI_CARD" ] && HDMI_CARD="vc4hdmi"
 ALSA_DEVICE="plughw:CARD=${HDMI_CARD},DEV=0"
 say "   using ALSA device: $ALSA_DEVICE"
-
-if ! grep -q "^LIBRESPOT_NAME=\"$SPOTIFY_NAME\"" /etc/raspotify/conf 2>/dev/null; then
-cat >> /etc/raspotify/conf <<EOF
-
-# --- Open Media Box ---
-LIBRESPOT_NAME="$SPOTIFY_NAME"
-LIBRESPOT_DEVICE_TYPE="avr"
-LIBRESPOT_BACKEND="alsa"
-LIBRESPOT_DEVICE="$ALSA_DEVICE"
-LIBRESPOT_BITRATE="320"
-LIBRESPOT_INITIAL_VOLUME="80"
-EOF
-fi
-systemctl restart raspotify
 
 # Edit shairport-sync's shipped config IN PLACE (its libconfig format
 # rejects a second top-level "general"/"alsa" block, so appending an
@@ -341,8 +337,9 @@ put(){ # put <src> <dest-dir>   (skipped if the add-on isn't installed yet)
   else echo "  skip $1 ($2 not installed)"; fi
 }
 SKIN="$KODI_ADDONS/skin.arctic.fuse.3/1080i"
-for f in Custom_1198_Dialog_Startup.xml Custom_1101_Hub.xml Custom_1102_Hub.xml Custom_1103_Hub.xml Includes_LiveTV.xml Includes_Hubs.xml DialogNotification.xml; do put skin/$f "$SKIN"; done
+for f in Custom_1198_Dialog_Startup.xml Custom_1101_Hub.xml Custom_1102_Hub.xml Custom_1103_Hub.xml Includes_LiveTV.xml Includes_Hubs.xml Includes_Font.xml DialogNotification.xml script-jellyfin-skip.xml; do put skin/$f "$SKIN"; done
 put skin/boxy_toast_pill.png "$KODI_ADDONS/skin.arctic.fuse.3/media/common"   # single-image toast pill
+put skin/boxy_word.png "$KODI_ADDONS/skin.arctic.fuse.3/media/common"   # startup loading screen: outlined BOXY word
 put skin/boxy_wifi.png "$KODI_ADDONS/skin.arctic.fuse.3/extras/icons"   # header network icon
 mkdir -p "$KODI_ADDONS/skin.arctic.fuse.3/extras/icons" && cp -f "$PATCHES"/skin/battery/boxy_batt_*.png "$KODI_ADDONS/skin.arctic.fuse.3/extras/icons/"   # Apple-style battery
 cp -f "$PATCHES"/skin/icons/boxy_*.png "$KODI_ADDONS/skin.arctic.fuse.3/extras/icons/"   # header glyphs cropped to their drawing
@@ -373,11 +370,14 @@ put skin/ytsearch.py "$KODI_ADDONS/skin.arctic.fuse.3"   # YouTube tab click: se
 SPOT="$KODI_ADDONS/plugin.audio.spotify/resources/lib"
 for f in boxy_snapshot.py plugin_content.py spotty_auth.py main_service.py; do put spotify/$f "$SPOT"; done
 put tmdbhelper/cronjob.py "$KODI_ADDONS/plugin.video.themoviedb.helper/resources/tmdbhelper/lib/monitor"
+# English subtitles when the audio is not Italian (Kodi service add-on; enabled after the next Kodi start)
+rm -rf "$KODI_ADDONS/service.boxy.autosubs"; cp -r "$PATCHES/autosubs/service.boxy.autosubs" "$KODI_ADDONS/" && echo "  installed service.boxy.autosubs"
 YT="$KODI_ADDONS/plugin.video.youtube/resources"
 put youtube/next_page_item.py "$YT/lib/youtube_plugin/kodion/items"
 put youtube/next_page.png "$YT/media"
 put youtube/function_cache.py "$YT/lib/youtube_plugin/kodion/sql_store"
 put youtube/provider.py "$YT/lib/youtube_plugin/youtube"   # never erase the login on a failed refresh
+put jellyfin/playutils.py "$KODI_ADDONS/plugin.video.jellyfin/jellyfin_kodi/helper"   # external subtitles: .srt not .subrip (Kodi needs a known extension)
 
 # Hub rows: IPTV (slot 1101) and YouTube recommendations only (slot 1102)
 NODES="$KODI_USERDATA/addon_data/script.skinvariables/nodes/skin.arctic.fuse.3"
@@ -401,7 +401,10 @@ open(f, "w", encoding="utf-8").write(s)
 PY
 }
 merge_settings "$KODI_USERDATA/addon_data/plugin.video.youtube/settings.xml" \
-  "kodion.thumbnail.size==5" "kodion.content.max_per_page==31"
+  "kodion.thumbnail.size==5" "kodion.content.max_per_page==31" \
+  "kodion.mpd.stream.features==avc1,vp9,hfr,3d,vr,vorbis,mp4a,ssa,ac-3,ec-3,dts,vtt,filter"   # no prefer_dub: always the original soundtrack
+# Up Next: play the next episode when the countdown ends, never ask "Still there?"
+merge_settings "$KODI_USERDATA/addon_data/service.upnext/settings.xml" "autoPlayMode==0" "playedInARow==0"
 merge_settings "$KODI_USERDATA/addon_data/skin.arctic.fuse.3/settings.xml" \
   "HomeSwitcher.1101.Name=string=IPTV" "HomeSwitcher.1101.Mode=string=Wall" \
   "HomeSwitcher.1101.Shortcut.icon=string=special://skin/extras/icons/livetv.png" \
@@ -413,8 +416,8 @@ merge_settings "$KODI_USERDATA/addon_data/skin.arctic.fuse.3/settings.xml" \
   "Hub.1107.DisableRecordings=bool=true" "Startup.DisableWaitForLoad=bool=true"
 chown -R "$USER_NAME:$USER_NAME" "$KODI_ADDONS" "$KODI_USERDATA"
 
-# IPTV (e.g. Dispatcharr M3U + EPG) feeds the PVR client; set the two URLs in
-# .env (IPTV_M3U_URL / IPTV_EPG_URL) or in the PVR add-on after first boot.
+# IPTV (e.g. Dispatcharr M3U + EPG) feeds the PVR client: the playlist address is
+# IPTV_M3U_URL in .env (see below); set the EPG address in the PVR add-on.
 
 # Keep the patched add-ons from being overwritten: never check for / install add-on updates.
 krpc '{"jsonrpc":"2.0","id":1,"method":"Settings.SetSettingValue","params":{"setting":"general.addonupdates","value":2}}' >/dev/null 2>&1 || true
@@ -439,12 +442,21 @@ systemctl daemon-reload; systemctl enable boxy-backup.timer
 install -m 755 "$PATCHES/network/boxy-netwatch.sh" /usr/local/bin/boxy-netwatch.sh
 install -m 644 "$PATCHES/network/boxy-netwatch.service" "$PATCHES/network/boxy-netwatch.timer" /etc/systemd/system/
 systemctl daemon-reload; systemctl enable boxy-netwatch.timer
+# IPv6 off: YouTube streams stall every ~20 s over IPv6, play fine over IPv4
+install -m 644 "$PATCHES/network/99-boxy-noipv6.conf" /etc/sysctl.d/99-boxy-noipv6.conf
+sysctl --system >/dev/null
 
 # IPTV playlist for Kodi = Dispatcharr's, with per-channel direct-source overrides
 # (/etc/boxy/iptv-overrides.conf; La7 breaks in Dispatcharr's remux at ad breaks).
 # Rebuilt at boot + hourly into pvr.iptvsimple/boxy.m3u, which iptvsimple reads as a local file.
 install -m 755 "$PATCHES/iptv/boxy-iptv-m3u.py" /usr/local/bin/boxy-iptv-m3u.py
 [ -f /etc/boxy/iptv-overrides.conf ] || install -D -m 644 "$PATCHES/iptv/iptv-overrides.conf" /etc/boxy/iptv-overrides.conf
+if [ -n "${IPTV_M3U_URL:-}" ]; then
+  install -d /etc/boxy; printf 'IPTV_M3U_URL=%s
+' "$IPTV_M3U_URL" > /etc/boxy/iptv.conf
+elif [ ! -f /etc/boxy/iptv.conf ]; then
+  echo "  IPTV: set IPTV_M3U_URL in .env (or /etc/boxy/iptv.conf) to build the playlist"
+fi
 install -m 644 "$PATCHES/iptv/boxy-iptv-m3u.service" "$PATCHES/iptv/boxy-iptv-m3u.timer" /etc/systemd/system/
 systemctl daemon-reload; systemctl enable boxy-iptv-m3u.timer
 python3 /usr/local/bin/boxy-iptv-m3u.py || true
@@ -458,19 +470,87 @@ s = re.sub(r'<setting id="m3uPath"[^>]*(/>|>[^<]*</setting>)',
 open(p, "w").write(s)
 PY
 
+# HDMI forced on with the projector's own EDID (saved from it, includes its audio
+# blocks): Kodi keeps drawing while the projector is off (live view on :8090) and boxy's
+# HDMI no longer re-initialises on every projector power cycle. Different display:
+# save its /sys/class/drm/card1-HDMI-A-1/edid over boxy-projector-edid.bin.
+install -D -m 644 "$PATCHES/projector/boxy-projector-edid.bin" /lib/firmware/edid/boxy-projector.bin
+if [ -f "$CMDLINE" ]; then
+  python3 - "$CMDLINE" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read().strip()
+for flag in ("drm.edid_firmware=HDMI-A-1:edid/boxy-projector.bin", "video=HDMI-A-1:1920x1080@60D"):
+    if flag.split("=")[0] + "=" not in s:
+        s += " " + flag
+open(p, "w").write(s + "\n")
+PY
+fi
+
 # Projector helper (HY300 Pro / Android TV over ADB): when the projector is turned on
-# (boxy's HDMI link comes back), switch it to its HDMI input once. Its CEC ignores
-# "active source". One-time manual step: enable Developer options -> USB/network
-# debugging on the projector, run `adb connect <projector-ip>:5555` as barbara and
-# accept "Always allow" on the projector. Set the IP with BOXY_PROJECTOR if it differs.
+# (back on the network and awake - HDMI is forced on, so the link doesn't show it),
+# switch it to its HDMI input once. Its CEC ignores "active source". One-time manual
+# step: enable Developer options -> USB/network debugging on the projector, run
+# `adb connect <projector-ip>:5555` as barbara and accept "Always allow" on the
+# projector. Set the IP with BOXY_PROJECTOR if it differs.
 apt-get -y install adb
 install -m 755 "$PATCHES/projector/boxy-projector.py" /usr/local/bin/boxy-projector.py
 install -m 644 "$PATCHES/projector/boxy-projector.service" /etc/systemd/system/
 systemctl daemon-reload; systemctl enable boxy-projector.service
 
+# Projector launcher wallpapers: images in a read-only NFS folder on the NAS are synced to
+# the projector's /sdcard/Pictures/boxy-wallpapers over ADB (daily + on every projector
+# power-on). Set WALLPAPER_NAS in /etc/boxy/wallpapers.conf (see wallpapers.conf.example), then
+# once, in Projectivy: Settings -> Background -> user folder -> Pick folder -> that folder.
+install -m 755 "$PATCHES/wallpapers/boxy-wallpapers.sh" /usr/local/bin/boxy-wallpapers.sh
+install -d /usr/local/share/boxy/wallpapers
+install -m 644 "$(dirname "$PATCHES")/../assets/wallpapers/"*.jpg /usr/local/share/boxy/wallpapers/ 2>/dev/null || true   # default launcher wallpaper
+install -m 644 "$PATCHES/wallpapers/boxy-wallpapers.service" "$PATCHES/wallpapers/boxy-wallpapers.timer" /etc/systemd/system/
+[ -f /etc/boxy/wallpapers.conf ] || install -D -m 644 "$PATCHES/wallpapers/wallpapers.conf.example" /etc/boxy/wallpapers.conf.example
+systemctl daemon-reload; systemctl enable boxy-wallpapers.timer
+
+# "Request on Jellyseerr": TMDb Helper player for movies not in the library (Home row
+# "Movies of the month" = TMDb trending, 50 items). Also: TMDb Helper must match the Kodi
+# library (use_kodi_local_db=1) and load 3 pages per TMDb list (pagemulti_tmdb=3).
+install -D -m 644 "$PATCHES/seerr/boxy-seerr-request.py" /usr/local/share/boxy/boxy-seerr-request.py
+[ -f /etc/boxy/jellyseerr.conf ] || install -D -m 640 -o root -g "$USER_NAME" "$PATCHES/seerr/jellyseerr.conf.example" /etc/boxy/jellyseerr.conf
+install -D -m 644 -o "$USER_NAME" -g "$USER_NAME" "$PATCHES/seerr/jellyseerr.json"   "$KODI_USERDATA/addon_data/plugin.video.themoviedb.helper/players/jellyseerr.json"
+merge_settings "$KODI_USERDATA/addon_data/plugin.video.themoviedb.helper/settings.xml"   "use_kodi_local_db==1" "pagemulti_tmdb==3" \
+  "bundled_players==false" "default_player_movies==jellyseerr.json play_movie"
+chown -R "$USER_NAME:$USER_NAME" "$KODI_USERDATA/addon_data/plugin.video.themoviedb.helper"
+# then put the Jellyseerr API key into /etc/boxy/jellyseerr.conf (Settings -> General -> API Key)
+
+# "boxy screen": Kodi's real screen live in the browser + remote buttons (http://boxy:8090, kodi/kodi)
+install -m 755 "$PATCHES/screen/boxy-screen.py" /usr/local/bin/boxy-screen.py
+install -m 644 "$PATCHES/screen/boxy-screen.service" /etc/systemd/system/
+systemctl daemon-reload; systemctl enable boxy-screen.service
+# One Kodi web login for everything (web UI, :8090 page, Siri bridge): /etc/boxy/kodi-web.conf.
+# Change it later with:  sudo boxy-set-kodi-login
+install -m 755 "$PATCHES/screen/boxy-set-kodi-login" /usr/local/sbin/boxy-set-kodi-login
+[ -f /etc/boxy/kodi-web.conf ] || { install -d /etc/boxy; printf 'KODI_WEB_USER=%s
+KODI_WEB_PASS=%s
+' "$WEB_USER" "$WEB_PASS" > /etc/boxy/kodi-web.conf; }
+chown root:"$USER_NAME" /etc/boxy/kodi-web.conf; chmod 640 /etc/boxy/kodi-web.conf
+install -d /etc/systemd/system/kodi-siri-bridge.service.d
+printf '[Service]
+EnvironmentFile=/etc/boxy/kodi-web.conf
+' > /etc/systemd/system/kodi-siri-bridge.service.d/kodi-login.conf
+systemctl daemon-reload
+
 # Boot splash: paint the boxy image on the framebuffer before systemd starts
 # anything, hide the text console (no kernel log, no cursor).
-if [ -f "$PATCHES/../../assets/boxy-splash.jpg" ]; then
+if [ -f "$PATCHES/../../assets/boxy-loading-splash.jpg" ]; then
+  # loading animation: still (Kodi's own splash + fallback) and the looping video the boot splash plays
+  install -D -m 644 "$PATCHES/../../assets/boxy-loading-splash.jpg" /usr/local/share/boxy/splash.jpg
+  install -m 644 "$PATCHES/../../assets/boxy-loading-splash.jpg" /usr/share/kodi/media/splash.jpg
+  install -m 644 "$PATCHES/../../assets/boxy-loading-boot.mp4" /usr/local/share/boxy/loading.mp4
+  install -m 755 "$PATCHES/boot/boxy-progress.py" /usr/local/bin/boxy-progress.py   # real loading progress for the bar
+  install -m 644 "$PATCHES/boot/boxy-progress.service" /etc/systemd/system/boxy-progress.service
+  install -m 755 "$PATCHES/boot/boxy-splash.sh" /usr/local/bin/boxy-splash.sh
+  install -m 644 "$PATCHES/boot/boxy-splash.service" /etc/systemd/system/boxy-splash.service
+  systemctl daemon-reload; systemctl enable boxy-progress.service boxy-splash.service
+  grep -q 'systemd.show_status' "$CMDLINE" 2>/dev/null || sed -i '1 s/$/ systemd.show_status=false/' "$CMDLINE"
+elif [ -f "$PATCHES/../../assets/boxy-splash.jpg" ]; then
   install -D -m 644 "$PATCHES/../../assets/boxy-splash.jpg" /usr/local/share/boxy/splash.jpg
   install -m 755 "$PATCHES/boot/boxy-splash.sh" /usr/local/bin/boxy-splash.sh
   install -m 644 "$PATCHES/boot/boxy-splash.service" /etc/systemd/system/boxy-splash.service
@@ -491,12 +571,13 @@ cat <<DONE
  1) JELLYFIN:  open the Jellyfin add-on -> log in to your server
     ($JELLYFIN_URL , or direct $JELLYFIN_DIRECT to
     bypass the reverse proxy) -> "Add libraries" -> pick Movies/TV.
-    (Set your DNS so the internal name resolves — see NETWORK note.)
+    (The internal name must resolve — see NETWORK note.)
     Then in the add-on's settings.xml (addon_data/plugin.video.jellyfin/):
       - syncDuringPlay=false   <-- IMPORTANT: library sync during playback
                                     crashes video; keep it off.
-      - maxBitrate: only needed on a weak box (Pi 3). On a Pi 5 leave it
-        unlimited (23) to direct-play everything.
+      - maxBitrate=17 (20 Mbit/s) over Wi-Fi: ~38 Mbit/s Blu-ray remuxes
+        buffer otherwise; bigger files get transcoded by the server. On a
+        wired box leave it unlimited (23) to direct-play everything.
  2) YOUTUBE:   open the YouTube add-on -> sign in at google.com/device.
  3) SIRI REMOTE: pair it, then put its MAC in .env (REMOTE_MAC), re-run
     this script (or edit the service's Environment=REMOTE_MAC), and restart:
@@ -505,9 +586,10 @@ cat <<DONE
         # hold Back + Volume-Up on the remote, on top of the BT adapter
         sudo systemctl restart kodi-siri-bridge.service
 
- NETWORK: point DNS at your local resolver so $JELLYFIN_URL resolves,
-   e.g.:  sudo nmcli con mod <conn> ipv4.dns $LOCAL_DNS ipv4.dns-priority -10
-          sudo nmcli con up <conn>
+ NETWORK: keep the DNS the router hands out (DHCP); it has to resolve
+   $JELLYFIN_URL. Don't pin a resolver on the box: after a LAN renumber the
+   dead address adds 5 s to every lookup and Jellyfin playback fails. Check:
+          curl -so /dev/null -w '%{time_namelookup}\n' $JELLYFIN_URL
 
  PI 5 vs PI 3: on the Pi 5 the onboard WiFi/BT work, so you do NOT need the
    USB dongles, the 'dtoverlay=disable-bt' line, the bt-fix service, or the

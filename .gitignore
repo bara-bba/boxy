@@ -15,3 +15,9 @@ Thumbs.db
 
 # spotify oauth token (never commit)
 spotify-bridge.conf
+
+# kept locally, not published: third-party font, renders that show system logs
+assets/fonts/Guisol-Bold.ttf
+docs/loading-renders/2-boot-mid.png
+docs/loading-renders/3-kodi-loading.png
+docs/loading-renders/sheet.png

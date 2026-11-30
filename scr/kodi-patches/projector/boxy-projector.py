@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """boxy projector helper (HY300 Pro, Android TV 11, reached over ADB/Wi-Fi).
 
-When the projector is turned on (boxy's HDMI link comes back up), switch it once to
+When the projector is turned on (it comes back on the network, awake), switch it once to
 its HDMI input (boxy) if it isn't already showing HDMI. CEC "active source" is ignored by this projector, so this uses ADB to
 start its HDMI viewer app. Runs as barbara (her ADB key is the one the projector trusts).
 """
-import os, subprocess, time
+import os, socket, subprocess, time
 
 PROJ = os.environ.get("BOXY_PROJECTOR", "192.168.42.103:5555")
-HDMI_STATUS = "/sys/class/drm/card1-HDMI-A-1/status"
 HDMI_APP = "com.softwinner.awlivetv/.MainActivity"
 PROJECTIVY_TV = "com.spocky.projengmenu/.ui.guidedActions.activities.input.InternalTvActivity"
 
@@ -53,18 +52,11 @@ def foreground():
     return ""
 
 
-def hdmi_connected():
-    try:
-        return open(HDMI_STATUS).read().strip() == "connected"
-    except OSError:
-        return False
-
-
 def switch_to_hdmi():
     """Called once per projector power-on. Retries for ~60 s while the projector boots."""
     deadline = time.time() + 60
     while time.time() < deadline:
-        if hdmi_connected() and connected() and awake():
+        if connected() and awake():
             fg = foreground()
             if "awlivetv" in fg:
                 log("projector already on HDMI")
@@ -79,25 +71,50 @@ def switch_to_hdmi():
     log("could not switch projector to HDMI within 60 s")
 
 
+def reachable():
+    # plain TCP probe of the projector's adb port: independent of adb's (possibly stale) session
+    host, port = PROJ.rsplit(":", 1)
+    try:
+        socket.create_connection((host, int(port)), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
+def projector_on():
+    return reachable() and connected() and awake()
+
+
 def main():
-    # The projector drops the HDMI link when it sleeps and restores it when it wakes,
-    # so a disconnected -> connected edge on boxy's HDMI port = "projector turned on".
-    log(f"watching projector {PROJ} (wake = HDMI link coming back)")
-    prev = hdmi_connected()
+    # boxy's HDMI port is forced "connected" (kernel cmdline + the projector's EDID, so Kodi
+    # keeps drawing while the projector is off), so the HDMI link no longer shows power-ons.
+    # Wake = the projector coming back on the network and reporting Awake (in standby its
+    # Wi-Fi goes quiet). Off needs 3 misses in a row, so a dropped probe isn't a power cycle.
+    log(f"watching projector {PROJ} (wake = back on the network and awake)")
+    on, misses = projector_on(), 0
     while True:
-        now = hdmi_connected()
-        if now and not prev:
-            log("projector turned on (HDMI link up)")
-            switch_to_hdmi()
-        elif now and connected():
+        if projector_on():
+            misses = 0
+            if not on:
+                on = True
+                log("projector turned on")
+                switch_to_hdmi()
+                # refresh the launcher wallpapers from the NAS (no-op unless configured)
+                subprocess.run(["sudo", "-n", "systemctl", "start", "--no-block", "boxy-wallpapers.service"],
+                               capture_output=True)
+                continue
             # Projectivy's HDMI tiles open its own TV player, which can't show this
             # projector's HDMI input - hand over to the vendor HDMI viewer instead.
             if PROJECTIVY_TV in foreground():
                 adb("shell", "am", "start", "-n", HDMI_APP)
                 log("Projectivy HDMI tile -> opened the projector's HDMI viewer")
                 time.sleep(4)          # let the viewer come up before polling again
-        prev = now
-        time.sleep(2)
+        else:
+            misses += 1
+            if on and misses >= 3:
+                on = False
+                log("projector off")
+        time.sleep(3)
 
 
 if __name__ == "__main__":

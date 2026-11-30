@@ -1,0 +1,14 @@
+[Unit]
+Description=boxy loading progress (feeds the boot splash and Kodi's loading bar)
+DefaultDependencies=no
+After=systemd-udevd.service
+Before=boxy-splash.service
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/boxy-progress.py
+Restart=on-failure
+
+[Install]
+WantedBy=sysinit.target

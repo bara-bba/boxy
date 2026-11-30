@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- boxy: Jellyfin "Skip Intro / Outro" overlay in the same language as the toast pills:
+     rounded pill, bold mini font, bottom right clear of the OSD progress bar.
+     Skip = white pill with black text (the focused, primary action); Close = dark glass pill with white text.
+     Overrides plugin.video.jellyfin's own script-jellyfin-skip.xml (button ids 3012 skip / 3013 close, label in property skip_label). -->
+<window>
+    <defaultcontrol always="true">3012</defaultcontrol>
+    <onload>Dialog.Close(fullscreeninfo,true)</onload>
+    <zorder>2000</zorder>
+    <controls>
+        <control type="group">
+            <animation type="WindowOpen" reversible="false">
+                <effect type="fade" start="0" end="100" time="250"/>
+                <effect type="slide" start="0,24" end="0,0" time="250" tween="cubic" easing="out"/>
+            </animation>
+            <animation type="WindowClose" reversible="false">
+                <effect type="fade" start="100" end="0" time="300" tween="sine" easing="out"/>
+            </animation>
+            <right>80</right>
+            <top>914</top>
+            <width>700</width>
+            <height>68</height>
+            <control type="grouplist">
+                <left>0</left>
+                <top>0</top>
+                <width>700</width>
+                <height>68</height>
+                <orientation>horizontal</orientation>
+                <itemgap>14</itemgap>
+                <align>right</align>
+                <control type="button" id="3012">
+                    <label>[B]$INFO[Window.Property(skip_label)][/B]</label>
+                    <height>68</height>
+                    <width min="220">auto</width>
+                    <font>font_mini</font>
+                    <textoffsetx>34</textoffsetx>
+                    <textcolor>FF000000</textcolor>
+                    <focusedcolor>FF000000</focusedcolor>
+                    <shadowcolor>00000000</shadowcolor>
+                    <aligny>center</aligny>
+                    <align>center</align>
+                    <texturefocus border="34" colordiffuse="FFFFFFFF">common/boxy_toast_pill.png</texturefocus>
+                    <texturenofocus border="34" colordiffuse="DDFFFFFF">common/boxy_toast_pill.png</texturenofocus>
+                    <pulseonselect>no</pulseonselect>
+                </control>
+                <control type="button" id="3013">
+                    <label>Close</label>
+                    <height>68</height>
+                    <width min="120">auto</width>
+                    <font>font_mini</font>
+                    <textoffsetx>34</textoffsetx>
+                    <textcolor>FFFFFFFF</textcolor>
+                    <focusedcolor>FF000000</focusedcolor>
+                    <shadowcolor>00000000</shadowcolor>
+                    <aligny>center</aligny>
+                    <align>center</align>
+                    <texturefocus border="34" colordiffuse="FFFFFFFF">common/boxy_toast_pill.png</texturefocus>
+                    <texturenofocus border="34" colordiffuse="B3000000">common/boxy_toast_pill.png</texturenofocus>
+                    <pulseonselect>no</pulseonselect>
+                </control>
+            </control>
+        </control>
+    </controls>
+</window>

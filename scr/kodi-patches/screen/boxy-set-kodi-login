@@ -1,0 +1,64 @@
+#!/bin/sh
+# Change Kodi's web/remote login (used by the web interface, the browser screen page
+# on :8090 and the Siri Remote bridge). Prompts for the new username + password; the
+# password is never shown or passed on the command line.
+#   sudo boxy-set-kodi-login
+# Kodi is restarted: changing the login on a running Kodi (JSON-RPC, HTTP or TCP)
+# deadlocks its web server restart, so the setting is written while Kodi is stopped.
+# The projector loses HDMI audio on a Kodi restart: power-cycle it afterwards.
+set -eu
+CONF=/etc/boxy/kodi-web.conf
+GS=/home/barbara/.kodi/userdata/guisettings.xml
+[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+
+printf "New username: "; read -r NEW_USER
+stty -echo 2>/dev/null || true; printf "New password: "; read -r NEW_PASS; printf "\nRepeat password: "; read -r NEW_PASS2; stty echo 2>/dev/null || true; echo
+[ -n "$NEW_USER" ] && [ -n "$NEW_PASS" ] || { echo "empty username/password - nothing changed"; exit 1; }
+[ "$NEW_PASS" = "$NEW_PASS2" ] || { echo "passwords differ - nothing changed"; exit 1; }
+if [ -z "${BOXY_YES:-}" ]; then
+    printf "Kodi will restart (power-cycle the projector afterwards for audio). Continue? [y/N] "
+    read -r OK; case "$OK" in y|Y|yes) ;; *) echo "nothing changed"; exit 1;; esac
+fi
+
+echo "stopping Kodi..."
+systemctl stop kodi
+cp -p "$GS" "$GS.bak-login"
+python3 - "$NEW_USER" "$NEW_PASS" "$GS" <<'PY'
+import re, sys
+new_u, new_p, gs = sys.argv[1:4]
+s = open(gs, encoding="utf-8").read()
+esc = lambda v: v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+for key, val in (("services.webserverusername", new_u), ("services.webserverpassword", new_p)):
+    new = '<setting id="%s">%s</setting>' % (key, esc(val))
+    s, n = re.subn(r'<setting id="%s"[^>]*>[^<]*</setting>|<setting id="%s"[^>]*/>' % (re.escape(key), re.escape(key)),
+                   lambda m: new, s)
+    if not n:
+        s = s.replace("</settings>", "    %s\n</settings>" % new, 1)
+open(gs, "w", encoding="utf-8").write(s)
+PY
+
+umask 027
+mkdir -p /etc/boxy
+printf 'KODI_WEB_USER=%s\nKODI_WEB_PASS=%s\n' "$NEW_USER" "$NEW_PASS" > "$CONF"
+chown root:barbara "$CONF"; chmod 640 "$CONF"
+
+echo "starting Kodi..."
+systemctl start kodi
+python3 - "$NEW_USER" "$NEW_PASS" <<'PY'
+import base64, json, sys, time, urllib.request
+auth = "Basic " + base64.b64encode(f"{sys.argv[1]}:{sys.argv[2]}".encode()).decode()
+for _ in range(90):
+    try:
+        req = urllib.request.Request("http://localhost:8080/jsonrpc",
+            data=b'{"jsonrpc":"2.0","id":1,"method":"JSONRPC.Ping"}',
+            headers={"Content-Type": "application/json", "Authorization": auth})
+        if json.load(urllib.request.urlopen(req, timeout=3)).get("result") == "pong":
+            sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(2)
+sys.exit("Kodi did not accept the new login within 3 minutes (previous settings: guisettings.xml.bak-login)")
+PY
+systemctl restart kodi-siri-bridge boxy-screen 2>/dev/null || true
+echo "Kodi login changed to user '$NEW_USER' (web interface, :8090 screen page, Siri Remote bridge)."
+echo "Power-cycle the projector if there's no audio."

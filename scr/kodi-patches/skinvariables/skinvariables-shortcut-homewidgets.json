@@ -1,0 +1,45 @@
+[
+    {
+        "label": "On Deck",
+        "icon": "",
+        "path": "special://skin/extras/playlists/InProgressMovies.xsp",
+        "target": "videos",
+        "guid": "guid-94261c19"
+    },
+    {
+        "label": "In-Progress",
+        "icon": "",
+        "path": "special://skin/extras/playlists/InProgressEpisodes.xsp",
+        "target": "videos",
+        "guid": "guid-70f3a1ce"
+    },
+    {
+        "label": "New Movies",
+        "icon": "",
+        "path": "special://skin/extras/playlists/NewMovies.xsp",
+        "target": "videos",
+        "guid": "guid-d2b0de6f"
+    },
+    {
+        "label": "New Shows",
+        "icon": "",
+        "path": "special://skin/extras/playlists/NewShows.xsp",
+        "target": "videos",
+        "guid": "guid-83279d11"
+    },
+    {
+        "label": "Recent Shows",
+        "icon": "",
+        "path": "special://skin/extras/playlists/RecentTvShows.xsp",
+        "target": "videos",
+        "guid": "guid-8e9c9849"
+    },
+    {
+        "label": "Movies of the month",
+        "icon": "",
+        "path": "plugin://plugin.video.themoviedb.helper/?info=trending_week&tmdb_type=movie&nextpage=false",
+        "target": "videos",
+        "guid": "guid-74282cb3",
+        "widget_limit": "50"
+    }
+]

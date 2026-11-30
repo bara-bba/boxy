@@ -1,0 +1,7 @@
+{
+    "name": "Request on Jellyseerr",
+    "plugin": "plugin.video.themoviedb.helper",
+    "priority": 1000,
+    "is_resolvable": "false",
+    "play_movie": "executebuiltin://RunScript(/usr/local/share/boxy/boxy-seerr-request.py,movie,{tmdb},{title})"
+}

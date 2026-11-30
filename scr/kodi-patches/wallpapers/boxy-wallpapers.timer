@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily boxy projector wallpaper sync (also run when the projector turns on)
+
+[Timer]
+OnCalendar=*-*-* 05:00
+Persistent=true
+RandomizedDelaySec=20min
+
+[Install]
+WantedBy=timers.target

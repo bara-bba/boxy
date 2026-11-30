@@ -1,0 +1,5 @@
+# /etc/boxy/wallpapers.conf  (root:root 644, no secrets)
+# NFS export holding the wallpaper images (jpg/jpeg/png/webp, subfolders to 3 levels).
+# On TrueNAS: a read-only NFS share for boxy's IP only, e.g. /mnt/main/wallpapers.
+WALLPAPER_NAS=192.168.42.61:/mnt/main/wallpapers
+# BOXY_PROJECTOR=192.168.42.103:5555

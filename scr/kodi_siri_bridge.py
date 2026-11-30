@@ -304,8 +304,8 @@ def kick_kodi_audio():
 def wait_device_free(timeout=6.0):
     """Block until nothing holds the HDMI PCM, or `timeout` elapses.
 
-    Pausing Spotify does not free the exclusive device instantly — librespot
-    finishes its buffer first. Kicking Kodi's sink before that happens just
+    Stopping AirPlay does not free the exclusive device instantly — the
+    player finishes its buffer first. Kicking Kodi's sink before that happens just
     reproduces the "device busy" failure it then caches, leaving the film
     silent. Returns True if the device came free.
     """

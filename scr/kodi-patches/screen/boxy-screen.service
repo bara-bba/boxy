@@ -1,0 +1,11 @@
+[Unit]
+Description=boxy screen: Kodi's live screen + remote in the browser (port 8090)
+After=network-online.target kodi.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/boxy-screen.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

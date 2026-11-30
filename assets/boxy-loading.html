@@ -1,0 +1,149 @@
+﻿<title>Boxy â€” Loading</title>
+<style>
+  @font-face {
+    font-family: "Guisol";
+    src: local("Guisol Bold"), local("Guisol");   /* not distributed: install it to see the real type */
+    font-weight: 700;
+    font-display: block;
+  }
+
+  :root {
+    --ink: #000000;
+    --white: #ffffff;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--ink);
+    overflow: hidden;
+  }
+
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .screen {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .stack {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 120px;
+  }
+
+  .word {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    font-family: "Guisol", system-ui, sans-serif;
+    font-weight: 700;
+    font-size: clamp(48px, 9vw, 88px);
+    letter-spacing: 0.01em;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    color: transparent;
+    -webkit-text-stroke: 1.5px var(--white);
+  }
+
+  .word.core {
+    opacity: 1;
+    z-index: 5;
+  }
+
+  .echo {
+    --ty: 0px;
+    --op: 0;
+    transform: translate(-50%, -50%) translateY(0) scale(0.96);
+    opacity: 0;
+  }
+
+  .echo.up   { --ty: -8px; --op: 0.35; }
+  .echo.down { --ty: 8px;  --op: 0.35; }
+
+  .breathing .echo { animation: boxyBreathe 3.2s ease-in-out infinite; }
+
+  @keyframes boxyBreathe {
+    0%   { transform: translate(-50%, -50%) translateY(0) scale(0.96); opacity: 0; }
+    50%  { transform: translate(-50%, -50%) translateY(var(--ty)) scale(1); opacity: var(--op); }
+    100% { transform: translate(-50%, -50%) translateY(0) scale(0.96); opacity: 0; }
+  }
+
+  .bar {
+    width: 220px;
+    height: 1px;
+    background: rgba(255, 255, 255, 0.25);
+    transform-origin: center;
+    transition: transform 0.5s ease-in-out;
+  }
+
+  .bar-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--white);
+    transform-origin: center;
+    transition: transform 0.5s ease-in-out;
+  }
+
+  .filling .bar-fill { animation: boxyFill 10s linear forwards; }
+
+  @keyframes boxyFill {
+    from { width: 0%; }
+    to   { width: 100%; }
+  }
+
+  .closing .bar,
+  .closing .bar-fill { transform: scaleX(0); }
+</style>
+
+<div class="screen">
+  <div class="stack">
+    <span class="word echo up">BOXY</span>
+    <span class="word core">BOXY</span>
+    <span class="word echo down">BOXY</span>
+  </div>
+  <div class="bar"><div class="bar-fill"></div></div>
+</div>
+
+<script>
+  const screen = document.querySelector(".screen");
+  const fill = document.querySelector(".bar-fill");
+  const echo = document.querySelector(".echo");
+
+  function start() {
+    fill.style.width = "";
+    screen.classList.remove("breathing", "filling", "closing");
+    void screen.offsetWidth;
+    screen.classList.add("breathing", "filling");
+  }
+
+  // Call when real loading is done. Breathing finishes its current cycle,
+  // settles at center, then: 0.5s hold, bar converges to center, 2s pause, restart.
+  function complete() {
+    fill.style.width = "100%";
+    echo.addEventListener("animationiteration", () => {
+      screen.classList.remove("breathing");
+      setTimeout(() => {
+        screen.classList.add("closing");
+        setTimeout(start, 500 + 2000);
+      }, 500);
+    }, { once: true });
+  }
+
+  // Demo: simulated load of 10s (several breathe cycles).
+  fill.addEventListener("animationend", complete);
+  start();
+</script>

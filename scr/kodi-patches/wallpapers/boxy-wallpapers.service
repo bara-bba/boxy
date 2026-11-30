@@ -1,0 +1,10 @@
+[Unit]
+Description=boxy projector wallpapers (NAS folder -> projector over ADB)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/bin/boxy-wallpapers.sh

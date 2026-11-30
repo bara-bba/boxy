@@ -5,15 +5,30 @@ Some channels (La7) break inside Dispatcharr's ffmpeg remux at ad breaks (audio 
 tens of seconds behind video, Kodi drops it). Kodi plays their HLS source fine directly,
 so those channels point straight at the source; everything else stays on Dispatcharr.
 
+Source:    IPTV_M3U_URL in /etc/boxy/iptv.conf (or the BOXY_IPTV_M3U environment variable).
 Overrides: /etc/boxy/iptv-overrides.conf, one "tvg-name|URL" per line (# comments).
 Output:    ~barbara/.kodi/userdata/addon_data/pvr.iptvsimple/boxy.m3u (atomic replace;
            left untouched if Dispatcharr can't be reached).
 """
 import os, sys, tempfile, urllib.request
 
-SRC = os.environ.get("BOXY_IPTV_M3U", "https://dispatch.example.com/output/m3u")
+SETTINGS = "/etc/boxy/iptv.conf"
 CONF = "/etc/boxy/iptv-overrides.conf"
 OUT = "/home/barbara/.kodi/userdata/addon_data/pvr.iptvsimple/boxy.m3u"
+
+
+def source():
+    url = os.environ.get("BOXY_IPTV_M3U", "")
+    if url:
+        return url
+    try:
+        for line in open(SETTINGS, encoding="utf-8"):
+            key, sep, value = line.strip().partition("=")
+            if sep and key == "IPTV_M3U_URL":
+                return value.strip().strip("\"'")
+    except FileNotFoundError:
+        pass
+    return ""
 
 
 def overrides():
@@ -30,10 +45,14 @@ def overrides():
 
 
 def main():
+    src = source()
+    if not src:
+        print(f"boxy-iptv-m3u: no IPTV_M3U_URL in {SETTINGS} - nothing to do", file=sys.stderr)
+        return 0
     try:
-        data = urllib.request.urlopen(SRC, timeout=30).read().decode("utf-8")
+        data = urllib.request.urlopen(src, timeout=30).read().decode("utf-8")
     except Exception as exc:
-        print(f"boxy-iptv-m3u: cannot fetch {SRC}: {exc} - keeping existing playlist", file=sys.stderr)
+        print(f"boxy-iptv-m3u: cannot fetch {src}: {exc} - keeping existing playlist", file=sys.stderr)
         return 0
     if not data.startswith("#EXTM3U"):
         print("boxy-iptv-m3u: unexpected playlist content - keeping existing playlist", file=sys.stderr)
